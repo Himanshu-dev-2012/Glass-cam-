@@ -1,0 +1,16 @@
+{
+  "name": "Leica Classic Chrome",
+  "description": "Mimics classic analog photography with deep rich shadows, slightly desaturated blues/greens, and strong contrast roll-off.",
+  "model": "Leica M11 Custom Profile",
+  "colorProfile": "Leica Authentic",
+  "iso": 64,
+  "exposureTime": "1/250s",
+  "focusDistance": 0.85,
+  "whiteBalance": "Manual 5500K",
+  "sharpness": 1.1,
+  "noiseReduction": 1.2,
+  "saturationMultiplier": 0.85,
+  "contrastMultiplier": 1.35,
+  "chromaNoiseReduction": 1.1,
+  "hdrFrames": 12
+}

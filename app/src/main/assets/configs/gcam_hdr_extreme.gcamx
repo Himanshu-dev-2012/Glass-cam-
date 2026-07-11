@@ -1,0 +1,16 @@
+{
+  "name": "HDR+ Extreme Details",
+  "description": "Ultra high-contrast profile optimized for bright sunlight and extreme dynamic ranges. Maximizes HDR+ frame merge count and sharpening multipliers.",
+  "model": "Google Pixel 8 Pro",
+  "colorProfile": "Pixel Wide Gamut",
+  "iso": 0,
+  "exposureTime": "Auto",
+  "focusDistance": 1.0,
+  "whiteBalance": "D65 Daylight",
+  "sharpness": 1.6,
+  "noiseReduction": 0.75,
+  "saturationMultiplier": 1.15,
+  "contrastMultiplier": 1.1,
+  "chromaNoiseReduction": 0.8,
+  "hdrFrames": 22
+}

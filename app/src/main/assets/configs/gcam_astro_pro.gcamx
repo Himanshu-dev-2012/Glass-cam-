@@ -1,0 +1,16 @@
+{
+  "name": "Astro Pro Extreme",
+  "description": "Designed for long-exposure astrophotography. Maximizes temporal noise reduction and light gathering sensitivity.",
+  "model": "Sony IMX989 SuperSensor",
+  "colorProfile": "Astro Cyan Cold",
+  "iso": 1600,
+  "exposureTime": "4.0s",
+  "focusDistance": 1.0,
+  "whiteBalance": "Auto Night",
+  "sharpness": 0.9,
+  "noiseReduction": 1.8,
+  "saturationMultiplier": 1.2,
+  "contrastMultiplier": 1.05,
+  "chromaNoiseReduction": 1.7,
+  "hdrFrames": 30
+}

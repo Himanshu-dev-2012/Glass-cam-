@@ -86,6 +86,25 @@ jobs:
           grep -E "What went wrong|Execution failed|error:|e: file|FAILED|Unresolved reference|Caused by:" "$LOG" | head -30 \
             | while IFS= read -r line; do echo "::error title=Build failure::${line}"; done || true
 
+      - name: Commit built APK, wrapper and Room schema back to branch
+        # Keeps gradlew/gradle-wrapper/* and app/schemas committed for fresh
+        # clones, and publishes the signed release APK as GlassCam.apk on
+        # this branch. Pushes made with GITHUB_TOKEN do not retrigger
+        # workflows, so this cannot loop.
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk GlassCam.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f GlassCam.apk gradlew gradle/wrapper/gradle-wrapper.jar \
+            gradle/wrapper/gradle-wrapper.properties \
+            app/schemas/com.example.data.GcamDatabase/1.json
+          if git diff --cached --quiet; then
+            echo "No generated artifacts to commit."
+            exit 0
+          fi
+          git commit -m "ci: built GlassCam.apk + Gradle wrapper + Room schema (run ${{ github.run_id }})"
+          git push origin "HEAD:${{ github.ref_name }}"
+
       - name: Lint (non-blocking for now)
         continue-on-error: true
         run: ./gradlew lintDebug

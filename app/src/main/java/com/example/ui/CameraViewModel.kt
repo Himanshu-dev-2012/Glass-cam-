@@ -56,16 +56,6 @@ data class CameraUiState(
     val manualSharpness: Float = 1.0f,
     val manualSaturation: Float = 1.0f,
 
-    /** Active config with the current manual overrides applied. */
-    val effectiveConfig: GcamConfig?
-        get() = activeConfig?.copy(
-            iso = manualIso,
-            exposureTime = manualExposure,
-            focusDistance = manualFocus,
-            sharpness = manualSharpness,
-            saturationMultiplier = manualSaturation
-        ),
-
     val discoverableConfigs: List<GcamConfig> = emptyList(),
     val isLoadingDiscoverableConfigs: Boolean = false,
 

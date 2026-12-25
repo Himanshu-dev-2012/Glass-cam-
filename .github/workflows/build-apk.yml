@@ -52,13 +52,39 @@ jobs:
             -storepass glasscam-ci -keypass glasscam-ci \
             -dname "CN=Glass Cam CI, O=GlassCam, C=IN"
 
-      - name: Test and assemble APKs
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --stacktrace 2>&1 | tee -a "$RUNNER_TEMP/build-output.log"
+
+      - name: Assemble debug APK
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee -a "$RUNNER_TEMP/build-output.log"
+
+      - name: Assemble release APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/ci-release.jks
           STORE_PASSWORD: glasscam-ci
           KEY_ALIAS: upload
           KEY_PASSWORD: glasscam-ci
-        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease --stacktrace 2>&1 | tee -a "$RUNNER_TEMP/build-output.log"
+
+      - name: Publish build log on failure
+        if: failure()
+        run: |
+          tail -n 1500 "$RUNNER_TEMP/build-output.log" > "$RUNNER_TEMP/build-output-tail.log" \
+            || echo "No build log captured." > "$RUNNER_TEMP/build-output-tail.log"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "ci-log-${{ github.run_id }}"
+          git rm -rf . >/dev/null 2>&1 || true
+          cp "$RUNNER_TEMP/build-output-tail.log" build-output.log
+          git add build-output.log
+          git commit -m "ci: build log for failed run ${{ github.run_id }} (${{ github.sha }})"
+          git push origin "ci-log-${{ github.run_id }}"
 
       - name: Lint (non-blocking for now)
         continue-on-error: true

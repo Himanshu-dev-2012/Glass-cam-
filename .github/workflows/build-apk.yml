@@ -93,17 +93,32 @@ jobs:
         # workflows, so this cannot loop.
         run: |
           cp app/build/outputs/apk/release/app-release.apk GlassCam.apk
+          echo "::notice title=diag::schemas present:"
+          find app/schemas -type f 2>/dev/null | head -5 | while IFS= read -r f; do echo "::notice title=diag::$f"; done
+          echo "::notice title=diag::wrapper present:"
+          ls gradlew gradle/wrapper/ 2>&1 | head -10 | while IFS= read -r f; do echo "::notice title=diag::$f"; done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f GlassCam.apk gradlew gradle/wrapper/gradle-wrapper.jar \
-            gradle/wrapper/gradle-wrapper.properties \
-            app/schemas/com.example.data.GcamDatabase/1.json
+          for f in GlassCam.apk gradlew gradle/wrapper/gradle-wrapper.jar \
+                   gradle/wrapper/gradle-wrapper.properties \
+                   app/schemas/com.example.data.GcamDatabase/1.json; do
+            if [ -f "$f" ]; then
+              git add -f "$f"
+            else
+              echo "::error title=diag::Missing expected generated file: $f"
+            fi
+          done
           if git diff --cached --quiet; then
             echo "No generated artifacts to commit."
             exit 0
           fi
           git commit -m "ci: built GlassCam.apk + Gradle wrapper + Room schema (run ${{ github.run_id }})"
-          git push origin "HEAD:${{ github.ref_name }}"
+          git push origin "HEAD:${{ github.ref_name }}" 2>&1 | tee "$RUNNER_TEMP/push.log"
+          push_code=${PIPESTATUS[0]}
+          if [ "$push_code" -ne 0 ]; then
+            while IFS= read -r line; do echo "::error title=push::$line"; done < "$RUNNER_TEMP/push.log"
+            exit "$push_code"
+          fi
 
       - name: Lint (non-blocking for now)
         continue-on-error: true

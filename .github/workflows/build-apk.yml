@@ -93,10 +93,6 @@ jobs:
         # workflows, so this cannot loop.
         run: |
           cp app/build/outputs/apk/release/app-release.apk GlassCam.apk
-          echo "::notice title=diag::schemas present:"
-          find app/schemas -type f 2>/dev/null | head -5 | while IFS= read -r f; do echo "::notice title=diag::$f"; done
-          echo "::notice title=diag::wrapper present:"
-          ls gradlew gradle/wrapper/ 2>&1 | head -10 | while IFS= read -r f; do echo "::notice title=diag::$f"; done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for f in GlassCam.apk gradlew gradle/wrapper/gradle-wrapper.jar \
@@ -105,7 +101,7 @@ jobs:
             if [ -f "$f" ]; then
               git add -f "$f"
             else
-              echo "::error title=diag::Missing expected generated file: $f"
+              echo "::error title=commit-back::Missing expected generated file: $f"
             fi
           done
           if git diff --cached --quiet; then
@@ -120,8 +116,7 @@ jobs:
             exit "$push_code"
           fi
 
-      - name: Lint (non-blocking for now)
-        continue-on-error: true
+      - name: Lint
         run: ./gradlew lintDebug
 
       - name: Upload APKs and wrapper

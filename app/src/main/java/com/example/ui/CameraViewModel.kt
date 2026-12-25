@@ -1,24 +1,39 @@
 package com.example.ui
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.GcamConfig
 import com.example.data.GcamRepository
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class CameraMode {
     PHOTO, PORTRAIT, VIDEO, PRO_GCAM
 }
+
+/** A photo captured in this session. [uri] points at the real saved image. */
+data class GcamCapturedPhoto(
+    val id: String,
+    val configName: String,
+    val model: String,
+    val iso: Int,
+    val exposureTime: String,
+    val sharpness: Float,
+    val saturation: Float,
+    val hdrFrames: Int,
+    val timestamp: Long,
+    val photoStyle: String,
+    val uri: String? = null
+)
 
 data class CameraUiState(
     val activeConfig: GcamConfig? = null,
@@ -32,16 +47,34 @@ data class CameraUiState(
     val showConfigManager: Boolean = false,
     val showAdvancedSettings: Boolean = false,
     val capturedPhotoUri: String? = null,
-    
-    // Manual adjustments
+
+    // Manual adjustments are transient overrides layered on top of the
+    // persisted activeConfig row; the row itself is never mutated by sliders.
     val manualIso: Int = 0, // 0 for Auto
     val manualExposure: String = "Auto",
     val manualFocus: Float = 1.0f, // 1.0f for Auto Focus/Infinity
     val manualSharpness: Float = 1.0f,
     val manualSaturation: Float = 1.0f,
-    
+
+    /** Active config with the current manual overrides applied. */
+    val effectiveConfig: GcamConfig?
+        get() = activeConfig?.copy(
+            iso = manualIso,
+            exposureTime = manualExposure,
+            focusDistance = manualFocus,
+            sharpness = manualSharpness,
+            saturationMultiplier = manualSaturation
+        ),
+
     val discoverableConfigs: List<GcamConfig> = emptyList(),
-    
+    val isLoadingDiscoverableConfigs: Boolean = false,
+
+    /** Captures taken this session; survives rotation because it lives here. */
+    val capturedPhotos: List<GcamCapturedPhoto> = emptyList(),
+
+    /** Incremented on every successful import so the UI can close its dialog. */
+    val lastImportSuccessAt: Long = 0L,
+
     val errorMessage: String? = null
 )
 
@@ -60,7 +93,6 @@ class CameraViewModel(private val repository: GcamRepository) : ViewModel() {
     init {
         viewModelScope.launch {
             repository.ensurePresets()
-            // Default to first preset (Pixel 8 Pro Style)
             repository.allConfigs.collect { configs ->
                 if (configs.isNotEmpty() && _uiState.value.activeConfig == null) {
                     val defaultPreset = configs.find { it.name.contains("Pixel 8 Pro") } ?: configs.first()
@@ -94,42 +126,30 @@ class CameraViewModel(private val repository: GcamRepository) : ViewModel() {
     }
 
     fun setZoom(zoom: Float) {
-        _uiState.value = _uiState.value.copy(currentZoom = zoom)
+        _uiState.value = _uiState.value.copy(currentZoom = zoom.coerceAtLeast(1.0f))
     }
 
+    // Manual overrides touch only the override fields (see effectiveConfig);
+    // they deliberately do not write through to the persisted config row.
+
     fun setManualIso(iso: Int) {
-        _uiState.value = _uiState.value.copy(
-            manualIso = iso,
-            activeConfig = _uiState.value.activeConfig?.copy(iso = iso)
-        )
+        _uiState.value = _uiState.value.copy(manualIso = iso.coerceIn(0, 6400))
     }
 
     fun setManualExposure(exp: String) {
-        _uiState.value = _uiState.value.copy(
-            manualExposure = exp,
-            activeConfig = _uiState.value.activeConfig?.copy(exposureTime = exp)
-        )
+        _uiState.value = _uiState.value.copy(manualExposure = exp)
     }
 
     fun setManualFocus(focus: Float) {
-        _uiState.value = _uiState.value.copy(
-            manualFocus = focus,
-            activeConfig = _uiState.value.activeConfig?.copy(focusDistance = focus)
-        )
+        _uiState.value = _uiState.value.copy(manualFocus = focus.coerceIn(0f, 1f))
     }
 
     fun setManualSharpness(sharpness: Float) {
-        _uiState.value = _uiState.value.copy(
-            manualSharpness = sharpness,
-            activeConfig = _uiState.value.activeConfig?.copy(sharpness = sharpness)
-        )
+        _uiState.value = _uiState.value.copy(manualSharpness = sharpness.coerceIn(0.5f, 2.0f))
     }
 
     fun setManualSaturation(saturation: Float) {
-        _uiState.value = _uiState.value.copy(
-            manualSaturation = saturation,
-            activeConfig = _uiState.value.activeConfig?.copy(saturationMultiplier = saturation)
-        )
+        _uiState.value = _uiState.value.copy(manualSaturation = saturation.coerceIn(0.5f, 2.0f))
     }
 
     fun showConfigManager(show: Boolean) {
@@ -144,40 +164,66 @@ class CameraViewModel(private val repository: GcamRepository) : ViewModel() {
         _uiState.value = _uiState.value.copy(errorMessage = null)
     }
 
+    fun showErrorMessage(message: String) {
+        _uiState.value = _uiState.value.copy(errorMessage = message)
+    }
+
     fun importConfigFromJson(jsonString: String) {
         viewModelScope.launch {
             try {
                 val parsed = repository.parseConfig(jsonString)
-                repository.insert(parsed)
-                selectConfig(parsed)
+                val stored = repository.insertIfAbsent(parsed)
+                selectConfig(stored)
                 _uiState.value = _uiState.value.copy(
                     errorMessage = null,
-                    showConfigManager = false
+                    showConfigManager = false,
+                    lastImportSuccessAt = System.currentTimeMillis()
+                )
+            } catch (e: IllegalArgumentException) {
+                _uiState.value = _uiState.value.copy(
+                    errorMessage = "Invalid config: ${e.message}"
                 )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
-                    errorMessage = "Failed to parse .gcamx configuration: ${e.localizedMessage}"
+                    errorMessage = "Failed to import .gcamx configuration: ${e.localizedMessage}"
                 )
             }
         }
     }
 
     fun loadDiscoverableConfigs(context: Context) {
+        if (_uiState.value.isLoadingDiscoverableConfigs) return
         viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isLoadingDiscoverableConfigs = true)
             try {
-                val assetManager = context.assets
-                val files = assetManager.list("configs") ?: emptyArray()
-                val loaded = mutableListOf<GcamConfig>()
-                for (file in files) {
-                    if (file.endsWith(".gcamx")) {
-                        val content = assetManager.open("configs/$file").bufferedReader().use { it.readText() }
-                        val config = repository.parseConfig(content)
-                        loaded.add(config)
+                val loaded = withContext(Dispatchers.IO) {
+                    val assetManager = context.applicationContext.assets
+                    val files = assetManager.list("configs") ?: emptyArray()
+                    val result = mutableListOf<GcamConfig>()
+                    for (file in files) {
+                        if (!file.endsWith(".gcamx")) continue
+                        try {
+                            val content = assetManager.open("configs/$file")
+                                .bufferedReader().use { it.readText() }
+                            result += repository.parseConfig(content)
+                        } catch (e: Exception) {
+                            // One bad bundled file must not hide the rest.
+                            Log.w("CameraViewModel", "Skipping invalid bundled config $file", e)
+                        }
                     }
+                    result
                 }
-                _uiState.value = _uiState.value.copy(discoverableConfigs = loaded)
+                _uiState.value = _uiState.value.copy(
+                    discoverableConfigs = loaded,
+                    isLoadingDiscoverableConfigs = false
+                )
             } catch (e: Exception) {
                 Log.e("CameraViewModel", "Error loading discoverable configs", e)
+                _uiState.value = _uiState.value.copy(
+                    discoverableConfigs = emptyList(),
+                    isLoadingDiscoverableConfigs = false,
+                    errorMessage = "Could not list bundled configs: ${e.localizedMessage}"
+                )
             }
         }
     }
@@ -185,9 +231,10 @@ class CameraViewModel(private val repository: GcamRepository) : ViewModel() {
     fun importDiscoverableConfig(config: GcamConfig) {
         viewModelScope.launch {
             try {
-                repository.insert(config)
-                selectConfig(config)
+                val stored = repository.insertIfAbsent(config)
+                selectConfig(stored)
                 _uiState.value = _uiState.value.copy(
+                    errorMessage = null,
                     showConfigManager = false
                 )
             } catch (e: Exception) {
@@ -203,68 +250,51 @@ class CameraViewModel(private val repository: GcamRepository) : ViewModel() {
             if (config.isPreset) return@launch // Don't delete presets
             repository.delete(config)
             if (_uiState.value.activeConfig?.id == config.id) {
-                // Reset to preset
-                val presets = allConfigs.value.filter { it.isPreset }
-                if (presets.isNotEmpty()) {
-                    selectConfig(presets.first())
+                // Query fresh state rather than a possibly stale StateFlow snapshot.
+                val remaining = repository.getAllOnce()
+                val fallback = remaining.firstOrNull { it.isPreset } ?: remaining.firstOrNull()
+                if (fallback != null) {
+                    selectConfig(fallback)
+                } else {
+                    _uiState.value = _uiState.value.copy(activeConfig = null)
                 }
             }
         }
     }
 
-    fun simulatePhotoCapture(onCaptureComplete: () -> Unit) {
-        val config = _uiState.value.activeConfig ?: return
-        val totalFrames = config.hdrFrames
-        val multiplier = if (totalFrames > 15) 1.5f else 1.0f
+    /* ---------------- Real capture lifecycle ---------------- */
 
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                isProcessing = true,
-                processingMessage = "Capturing payload: 0 / $totalFrames RAW frames...",
-                processingProgress = 0.0f
-            )
+    fun onCaptureStarted() {
+        val frames = _uiState.value.effectiveConfig?.hdrFrames ?: 12
+        _uiState.value = _uiState.value.copy(
+            isProcessing = true,
+            processingProgress = 0.3f,
+            processingMessage = "Capturing photo ($frames-frame HDR+ config)…"
+        )
+    }
 
-            // Step 1: Capture frames
-            for (i in 1..totalFrames) {
-                delay((100 * multiplier).toLong())
-                _uiState.value = _uiState.value.copy(
-                    processingMessage = "Capturing payload: $i / $totalFrames RAW frames...",
-                    processingProgress = (i.toFloat() / totalFrames) * 0.3f
-                )
-            }
+    fun onCaptureFinished() {
+        _uiState.value = _uiState.value.copy(
+            isProcessing = false,
+            processingProgress = 0f,
+            processingMessage = ""
+        )
+    }
 
-            // Step 2: Merge frames / HDR+ alignment
-            _uiState.value = _uiState.value.copy(processingMessage = "Aligning raw frames (HDR+ merger)...")
-            delay(500)
-            _uiState.value = _uiState.value.copy(processingProgress = 0.5f)
+    fun onCaptureError(message: String) {
+        _uiState.value = _uiState.value.copy(
+            isProcessing = false,
+            processingProgress = 0f,
+            processingMessage = "",
+            errorMessage = message
+        )
+    }
 
-            // Step 3: Run Libpatcher adjustments
-            val modelName = config.model
-            val sharpVal = config.sharpness
-            _uiState.value = _uiState.value.copy(
-                processingMessage = "Invoking Libpatcher: $modelName, Sharpness = ${sharpVal}x..."
-            )
-            delay(600)
-            _uiState.value = _uiState.value.copy(processingProgress = 0.7f)
-
-            // Step 4: De-noising & Color Grading
-            val noiseVal = config.noiseReduction
-            val profile = config.colorProfile
-            _uiState.value = _uiState.value.copy(
-                processingMessage = "Applying $profile LUT & Spatial Denoise (${noiseVal}x)..."
-            )
-            delay(600)
-            _uiState.value = _uiState.value.copy(processingProgress = 0.9f)
-
-            // Step 5: Save
-            _uiState.value = _uiState.value.copy(processingMessage = "Encoding high-contrast JPEG...")
-            delay(300)
-            _uiState.value = _uiState.value.copy(
-                processingProgress = 1.0f,
-                isProcessing = false
-            )
-            onCaptureComplete()
-        }
+    fun addCapturedPhoto(photo: GcamCapturedPhoto) {
+        _uiState.value = _uiState.value.copy(
+            capturedPhotos = listOf(photo) + _uiState.value.capturedPhotos,
+            capturedPhotoUri = photo.uri
+        )
     }
 
     fun setCapturedPhotoUri(uri: String?) {

@@ -5,7 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [GcamConfig::class], version = 1, exportSchema = false)
+@Database(entities = [GcamConfig::class], version = 1, exportSchema = true)
 abstract class GcamDatabase : RoomDatabase() {
     abstract fun gcamConfigDao(): GcamConfigDao
 
@@ -20,7 +20,10 @@ abstract class GcamDatabase : RoomDatabase() {
                     GcamDatabase::class.java,
                     "gcam_database"
                 )
-                .fallbackToDestructiveMigration()
+                // NOTE: no fallbackToDestructiveMigration() — future schema
+                // bumps must ship a real Migration so user-imported configs
+                // are not silently wiped. Schema v1 is exported to
+                // app/schemas via room.schemaLocation in app/build.gradle.kts.
                 .build()
                 INSTANCE = instance
                 instance

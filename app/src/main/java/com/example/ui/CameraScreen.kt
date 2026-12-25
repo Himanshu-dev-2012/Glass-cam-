@@ -1,15 +1,23 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview as CameraPreview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -38,12 +46,16 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -58,72 +70,80 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.GcamConfig
-import com.google.accompanist.permissions.ExperimentalPermissionsApi
-import com.google.accompanist.permissions.isGranted
-import com.google.accompanist.permissions.rememberPermissionState
-import com.google.accompanist.permissions.shouldShowRationale
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
+import java.util.Locale
 
-// Captured photo in-memory representation
-data class GcamCapturedPhoto(
-    val id: String,
-    val configName: String,
-    val model: String,
-    val iso: Int,
-    val exposureTime: String,
-    val sharpness: Float,
-    val saturation: Float,
-    val hdrFrames: Int,
-    val timestamp: Long,
-    val photoStyle: String // Preset style representation
-)
+// GcamCapturedPhoto is defined in CameraViewModel.kt (same package) so the
+// capture list can live in ViewModel state and survive configuration changes.
 
-@OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val uiState by viewModel.uiState.collectAsState()
-    val configs by viewModel.allConfigs.collectAsState()
-    
-    // Permission state
-    val cameraPermissionState = rememberPermissionState(permission = Manifest.permission.CAMERA)
-    
-    // In-memory simulated captures list
-    var capturedPhotos by remember { mutableStateOf(listOf<GcamCapturedPhoto>()) }
-    var selectedPhotoDetails by remember { mutableStateOf<GcamCapturedPhoto?>(null) }
-    
-    // Import custom config text field state
-    var showImportDialog by remember { mutableStateOf(false) }
-    var pasteTextContent by remember { mutableStateOf("") }
-    
-    // Manual adjustment panels
-    var showPresetDetailsDialog by remember { mutableStateOf<GcamConfig?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val configs by viewModel.allConfigs.collectAsStateWithLifecycle()
 
-    // Request permissions launcher for manual clicks
+    // --- Camera permission (manual; no auto-request before the rationale UI) ---
+    var cameraGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var permissionDeniedOnce by remember { mutableStateOf(false) }
     val requestPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            // Permission granted
+    ) { granted ->
+        cameraGranted = granted
+        if (!granted) permissionDeniedOnce = true
+    }
+    // Re-check on resume (e.g. after returning from system Settings).
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                cameraGranted =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                        PackageManager.PERMISSION_GRANTED
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(Unit) {
-        if (!cameraPermissionState.status.isGranted) {
-            cameraPermissionState.launchPermissionRequest()
-        }
+    // Hoisted so the shutter (and flash toggling) can reach the bound use case.
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    LaunchedEffect(imageCapture, uiState.isFlashOn) {
+        imageCapture?.flashMode =
+            if (uiState.isFlashOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
     }
+
+    var selectedPhotoDetails by remember { mutableStateOf<GcamCapturedPhoto?>(null) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var pasteTextContent by remember { mutableStateOf("") }
+    var showPresetDetailsDialog by remember { mutableStateOf<GcamConfig?>(null) }
 
     LaunchedEffect(uiState.showConfigManager) {
         if (uiState.showConfigManager) {
             viewModel.loadDiscoverableConfigs(context)
+        }
+    }
+
+    // Close/clear the import dialog only after the ViewModel reports success,
+    // so a validation error keeps the user's pasted text intact.
+    LaunchedEffect(uiState.lastImportSuccessAt) {
+        if (uiState.lastImportSuccessAt > 0L) {
+            pasteTextContent = ""
+            showImportDialog = false
         }
     }
 
@@ -132,10 +152,12 @@ fun CameraScreen(
             .fillMaxSize()
             .background(Color(0xFF090A0F))
     ) {
-        if (cameraPermissionState.status.isGranted) {
+        if (cameraGranted) {
             // Real Viewfinder background
             CameraViewfinderContainer(
                 uiState = uiState,
+                onImageCaptureReady = { imageCapture = it },
+                onCameraError = { message -> viewModel.showErrorMessage(message) },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -178,10 +200,10 @@ fun CameraScreen(
                         )
                     }
 
-                    // Simulated Captured Photos Strip (Horizontal strip above camera modes)
-                    if (capturedPhotos.isNotEmpty()) {
+                    // Captured photos strip (state lives in the ViewModel)
+                    if (uiState.capturedPhotos.isNotEmpty()) {
                         CapturedPhotosStrip(
-                            photos = capturedPhotos,
+                            photos = uiState.capturedPhotos,
                             onPhotoClicked = { selectedPhotoDetails = it }
                         )
                     }
@@ -196,28 +218,48 @@ fun CameraScreen(
                     ShutterControlRow(
                         uiState = uiState,
                         onCaptureClicked = {
-                            viewModel.simulatePhotoCapture {
-                                // Add photo to simulated storage based on current config parameters
-                                val config = uiState.activeConfig ?: GcamConfig(name = "Standard Lens", description = "Standard processing")
-                                val style = when {
-                                    config.colorProfile.contains("Leica", true) -> "Leica Vibrant"
-                                    config.colorProfile.contains("Astro", true) -> "Night Sight"
-                                    config.colorProfile.contains("Cinematic", true) -> "Cinematic Soft"
-                                    else -> "Pixel Sharp"
+                            if (!uiState.isProcessing) {
+                                if (uiState.selectedMode == CameraMode.VIDEO) {
+                                    viewModel.showErrorMessage("Video recording is not supported yet - switch to PHOTO or PRO GCAM to take a picture.")
+                                } else {
+                                    val capture = imageCapture
+                                    if (capture == null) {
+                                        viewModel.showErrorMessage("Camera is still starting. Please try again in a moment.")
+                                    } else {
+                                        val config = uiState.effectiveConfig
+                                            ?: GcamConfig(name = "Standard Lens", description = "Standard processing")
+                                        val style = when {
+                                            config.colorProfile.contains("Leica", true) -> "Leica Vibrant"
+                                            config.colorProfile.contains("Astro", true) -> "Night Sight"
+                                            config.colorProfile.contains("Cinematic", true) -> "Cinematic Soft"
+                                            else -> "Pixel Sharp"
+                                        }
+                                        takePhoto(
+                                            context = context,
+                                            imageCapture = capture,
+                                            onStarted = { viewModel.onCaptureStarted() },
+                                            onSaved = { savedUri ->
+                                                viewModel.onCaptureFinished()
+                                                viewModel.addCapturedPhoto(
+                                                    GcamCapturedPhoto(
+                                                        id = System.currentTimeMillis().toString(),
+                                                        configName = config.name,
+                                                        model = config.model,
+                                                        iso = config.iso,
+                                                        exposureTime = config.exposureTime,
+                                                        sharpness = config.sharpness,
+                                                        saturation = config.saturationMultiplier,
+                                                        hdrFrames = config.hdrFrames,
+                                                        timestamp = System.currentTimeMillis(),
+                                                        photoStyle = style,
+                                                        uri = savedUri
+                                                    )
+                                                )
+                                            },
+                                            onError = { message -> viewModel.onCaptureError(message) }
+                                        )
+                                    }
                                 }
-                                val newPhoto = GcamCapturedPhoto(
-                                    id = System.currentTimeMillis().toString(),
-                                    configName = config.name,
-                                    model = config.model,
-                                    iso = if (config.iso == 0) (100..800).random() else config.iso,
-                                    exposureTime = if (config.exposureTime == "Auto") "1/${listOf(60, 125, 250, 500).random()}s" else config.exposureTime,
-                                    sharpness = config.sharpness,
-                                    saturation = config.saturationMultiplier,
-                                    hdrFrames = config.hdrFrames,
-                                    timestamp = System.currentTimeMillis(),
-                                    photoStyle = style
-                                )
-                                capturedPhotos = listOf(newPhoto) + capturedPhotos
                             }
                         },
                         onOpenConfigs = { viewModel.showConfigManager(true) },
@@ -237,6 +279,7 @@ fun CameraScreen(
                     configs = configs,
                     activeConfig = uiState.activeConfig,
                     discoverableConfigs = uiState.discoverableConfigs,
+                    isLoadingDiscoverableConfigs = uiState.isLoadingDiscoverableConfigs,
                     onClose = { viewModel.showConfigManager(false) },
                     onSelectConfig = { viewModel.selectConfig(it) },
                     onImportClicked = { showImportDialog = true },
@@ -365,11 +408,7 @@ fun CameraScreen(
 
                         Button(
                             onClick = {
-                                if (cameraPermissionState.status.shouldShowRationale) {
-                                    cameraPermissionState.launchPermissionRequest()
-                                } else {
-                                    requestPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                }
+                                requestPermissionLauncher.launch(Manifest.permission.CAMERA)
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFF00E5FF),
@@ -386,6 +425,31 @@ fun CameraScreen(
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+
+                        if (permissionDeniedOnce) {
+                            Text(
+                                text = "Camera access was denied. If Android stopped asking, enable it manually in system settings.",
+                                fontSize = 12.sp,
+                                color = Color(0x99FFFFFF),
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.parse("package:${context.packageName}")
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("open_settings_button")
+                            ) {
+                                Text("Open App Settings", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -419,11 +483,8 @@ fun CameraScreen(
                     pasteTextContent = pasteTextContent,
                     onTextChanged = { pasteTextContent = it },
                     onCancel = { showImportDialog = false },
-                    onImport = {
-                        viewModel.importConfigFromJson(pasteTextContent)
-                        pasteTextContent = ""
-                        showImportDialog = false
-                    }
+                    onImport = { viewModel.importConfigFromJson(pasteTextContent) },
+                    errorMessage = uiState.errorMessage
                 )
             }
         }
@@ -434,12 +495,24 @@ fun CameraScreen(
 @Composable
 fun CameraViewfinderContainer(
     uiState: CameraUiState,
+    onImageCaptureReady: (ImageCapture?) -> Unit = {},
+    onCameraError: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
-    var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
+    val latestOnReady = rememberUpdatedState(onImageCaptureReady)
+    val latestOnError = rememberUpdatedState(onCameraError)
+
+    DisposableEffect(lifecycleOwner, cameraProviderFuture) {
+        onDispose {
+            if (cameraProviderFuture.isDone) {
+                runCatching { cameraProviderFuture.get().unbindAll() }
+            }
+            latestOnReady.value(null)
+        }
+    }
 
     AndroidView(
         factory = { ctx ->
@@ -449,33 +522,141 @@ fun CameraViewfinderContainer(
             }
             val executor = ContextCompat.getMainExecutor(ctx)
             cameraProviderFuture.addListener({
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = CameraPreview.Builder().build().apply {
-                    surfaceProvider = previewView.surfaceProvider
-                }
-                
-                imageCapture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .build()
-                    
-                val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-                
                 try {
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        cameraSelector,
-                        preview,
-                        imageCapture
+                    val cameraProvider = cameraProviderFuture.get()
+                    val preview = CameraPreview.Builder().build().apply {
+                        surfaceProvider = previewView.surfaceProvider
+                    }
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .build()
+
+                    val selectors = listOf(
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        CameraSelector.DEFAULT_FRONT_CAMERA
                     )
+                    var bound = false
+                    var lastError: Exception? = null
+                    for (selector in selectors) {
+                        try {
+                            cameraProvider.unbindAll()
+                            cameraProvider.bindToLifecycle(
+                                lifecycleOwner,
+                                selector,
+                                preview,
+                                capture
+                            )
+                            bound = true
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                            Log.w("GlassCameraView", "Binding with $selector failed, trying next", e)
+                        }
+                    }
+                    if (bound) {
+                        latestOnReady.value(capture)
+                    } else {
+                        Log.e("GlassCameraView", "Binding failed on all cameras", lastError)
+                        latestOnReady.value(null)
+                        latestOnError.value("No usable camera found on this device.")
+                    }
                 } catch (e: Exception) {
-                    Log.e("GlassCameraView", "Binding failed", e)
+                    Log.e("GlassCameraView", "Camera provider failed", e)
+                    latestOnReady.value(null)
+                    latestOnError.value("Camera failed to start: ${e.message}")
                 }
             }, executor)
             previewView
         },
         modifier = modifier
     )
+}
+
+/**
+ * Takes a real photo with [imageCapture] and saves it to
+ * Pictures/GlassCam (MediaStore on API 29+, app-specific Pictures before).
+ */
+private fun takePhoto(
+    context: Context,
+    imageCapture: ImageCapture,
+    onStarted: () -> Unit,
+    onSaved: (String?) -> Unit,
+    onError: (String) -> Unit
+) {
+    onStarted()
+    val timestamp = System.currentTimeMillis()
+    val fileName = "glasscam_$timestamp.jpg"
+
+    var legacyFile: File? = null
+    val outputOptions: ImageCapture.OutputFileOptions =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/GlassCam")
+            }
+            ImageCapture.OutputFileOptions.Builder(
+                context.contentResolver,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values
+            ).build()
+        } else {
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir
+            File(dir, fileName).also { legacyFile = it }
+            ImageCapture.OutputFileOptions.Builder(File(dir, fileName)).build()
+        }
+
+    imageCapture.takePicture(
+        outputOptions,
+        ContextCompat.getMainExecutor(context),
+        object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                val savedUri = output.savedUri?.toString()
+                    ?: legacyFile?.let { Uri.fromFile(it).toString() }
+                onSaved(savedUri)
+            }
+
+            override fun onError(exception: ImageCaptureException) {
+                Log.e("GlassCameraView", "Capture failed", exception)
+                onError("Photo capture failed: ${exception.message}")
+            }
+        }
+    )
+}
+
+/** Loads (down-sampled) bitmaps for captured photos; null while loading/on failure. */
+@Composable
+private fun rememberCapturedBitmap(uriString: String?, requestedSize: Int): Bitmap? {
+    val context = LocalContext.current
+    var bitmap by remember(uriString, requestedSize) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(uriString, requestedSize) {
+        bitmap = if (uriString.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) { decodeSampledBitmap(context, uriString, requestedSize) }
+        }
+    }
+    return bitmap
+}
+
+private fun decodeSampledBitmap(context: Context, uriString: String, requestedSize: Int): Bitmap? {
+    return try {
+        val uri = Uri.parse(uriString)
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sampleSize = 1
+        while (bounds.outWidth / (sampleSize * 2) >= requestedSize &&
+            bounds.outHeight / (sampleSize * 2) >= requestedSize
+        ) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    } catch (e: Exception) {
+        Log.w("GlassCameraView", "Could not decode captured photo", e)
+        null
+    }
 }
 
 // Viewfinder tint/filter simulation overlay
@@ -705,6 +886,7 @@ fun CapturedPhotosStrip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         items(photos, key = { it.id }) { photo ->
+            val thumbnail = rememberCapturedBitmap(photo.uri, 200)
             Box(
                 modifier = Modifier
                     .size(54.dp)
@@ -744,6 +926,14 @@ fun CapturedPhotosStrip(
                         )
                     }
                 }
+                if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail.asImageBitmap(),
+                        contentDescription = "Captured photo",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
             }
         }
     }
@@ -778,9 +968,12 @@ fun ModeSelectorRow(
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 letterSpacing = 1.sp,
                 modifier = Modifier
+                    .semantics { selected = isSelected }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
+                        onClickLabel = modeName,
+                        role = Role.RadioButton,
                         onClick = { onModeSelected(mode) }
                     )
                     .padding(8.dp)
@@ -812,7 +1005,7 @@ fun ShutterControlRow(
                 .clip(CircleShape)
                 .background(Color(0x3012131A))
                 .border(1.dp, Color(0x20FFFFFF), CircleShape)
-                .clickable { onOpenConfigs() }
+                .clickable(onClickLabel = "Open config manager", role = Role.Button) { onOpenConfigs() }
                 .testTag("config_manager_shutter_shortcut"),
             contentAlignment = Alignment.Center
         ) {
@@ -842,7 +1035,7 @@ fun ShutterControlRow(
                             colors = listOf(Color(0xFFFFFFFF), Color(0xFFE2EAF4)),
                         )
                     )
-                    .clickable { onCaptureClicked() }
+                    .clickable(onClickLabel = "Take photo", role = Role.Button) { onCaptureClicked() }
                     .testTag("shutter_button"),
                 contentAlignment = Alignment.Center
             ) {
@@ -863,7 +1056,7 @@ fun ShutterControlRow(
                 .clip(CircleShape)
                 .background(Color(0x3012131A))
                 .border(1.dp, Color(0x20FFFFFF), CircleShape)
-                .clickable { onOpenAdvanced() }
+                .clickable(onClickLabel = "Open manual tuning", role = Role.Button) { onOpenAdvanced() }
                 .testTag("advanced_settings_shutter_shortcut"),
             contentAlignment = Alignment.Center
         ) {
@@ -883,6 +1076,7 @@ fun GlassConfigManagerOverlay(
     configs: List<GcamConfig>,
     activeConfig: GcamConfig?,
     discoverableConfigs: List<GcamConfig>,
+    isLoadingDiscoverableConfigs: Boolean = false,
     onClose: () -> Unit,
     onSelectConfig: (GcamConfig) -> Unit,
     onImportClicked: () -> Unit,
@@ -1120,7 +1314,7 @@ fun GlassConfigManagerOverlay(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Scanning assets for configuration files...",
+                                text = if (isLoadingDiscoverableConfigs) "Scanning assets for configuration files..." else "No bundled .gcamx files found.",
                                 color = Color(0x66FFFFFF),
                                 fontSize = 13.sp
                             )
@@ -1443,7 +1637,7 @@ fun GlassAdvancedSettingsOverlay(
                         valueDisplay = when (uiState.manualFocus) {
                             1.0f -> "Infinity (Auto)"
                             0.0f -> "Macro (0.0cm)"
-                            else -> String.format("%.2f m", uiState.manualFocus * 5)
+                            else -> String.format(Locale.US, "%.2f m", uiState.manualFocus * 5)
                         }
                     )
 
@@ -1456,7 +1650,7 @@ fun GlassAdvancedSettingsOverlay(
                         value = uiState.manualSharpness,
                         onValueChange = onSharpnessChanged,
                         valueRange = 0.5f..2.0f,
-                        valueDisplay = String.format("%.2fx", uiState.manualSharpness)
+                        valueDisplay = String.format(Locale.US, "%.2fx", uiState.manualSharpness)
                     )
 
                     // 5. Saturation Multiplier
@@ -1465,7 +1659,7 @@ fun GlassAdvancedSettingsOverlay(
                         value = uiState.manualSaturation,
                         onValueChange = onSaturationChanged,
                         valueRange = 0.5f..2.0f,
-                        valueDisplay = String.format("%.2fx", uiState.manualSaturation)
+                        valueDisplay = String.format(Locale.US, "%.2fx", uiState.manualSaturation)
                     )
                 }
 
@@ -1689,7 +1883,7 @@ fun GcamPhotoViewerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Simulated Capture Details", color = Color(0x80FFFFFF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("Capture Details", color = Color(0x80FFFFFF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Text(photo.configName, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                     IconButton(onClick = onClose, modifier = Modifier.size(32.dp).background(Color(0x20FFFFFF), CircleShape)) {
@@ -1729,13 +1923,13 @@ fun GcamPhotoViewerDialog(
                                 modifier = Modifier.size(48.dp)
                             )
                             Text(
-                                "Procedural ${photo.photoStyle} render",
+                                "${photo.photoStyle} capture",
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                "Multi-Frame HDR+ merged successfully",
+                                "Saved to Pictures/GlassCam",
                                 color = Color(0x80FFFFFF),
                                 fontSize = 10.sp
                             )
@@ -1772,6 +1966,15 @@ fun GcamPhotoViewerDialog(
                             }
                         }
                     }
+                    val viewerBitmap = rememberCapturedBitmap(photo.uri, 1200)
+                    if (viewerBitmap != null) {
+                        Image(
+                            bitmap = viewerBitmap.asImageBitmap(),
+                            contentDescription = "Captured photo",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
                 }
 
                 // Gcam EXIF parsed card
@@ -1792,7 +1995,7 @@ fun GcamPhotoViewerDialog(
                         
                         val exifData = listOf(
                             "Hardware Sensor" to photo.model,
-                            "Exposure ISO" to "ISO ${photo.iso}",
+                            "Exposure ISO" to if (photo.iso == 0) "ISO Auto" else "ISO ${photo.iso}",
                             "Shutter Speed" to photo.exposureTime,
                             "Merged RAW Frames" to "${photo.hdrFrames} frames",
                             "Libpatcher Sharpness" to "${photo.sharpness}x",
@@ -1823,7 +2026,8 @@ fun GcamImportDialog(
     pasteTextContent: String,
     onTextChanged: (String) -> Unit,
     onCancel: () -> Unit,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    errorMessage: String? = null
 ) {
     Box(
         modifier = Modifier
@@ -1857,11 +2061,21 @@ fun GcamImportDialog(
                 }
 
                 Text(
-                    text = "Input or paste valid Google Camera XML configuration parameters formatted as JSON structure (.gcamx). Values will compile on validation.",
+                    text = "Input or paste a GlassCam .gcamx profile in JSON format (see README for the schema). Invalid values are rejected with an explanation below - your text is kept so you can fix it.",
                     color = Color(0x80FFFFFF),
                     fontSize = 11.sp,
                     lineHeight = 16.sp
                 )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        color = Color(0xFFFF6B6B),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 15.sp
+                    )
+                }
 
                 // Paste field text box
                 OutlinedTextField(

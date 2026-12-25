@@ -1,0 +1,78 @@
+name: Build APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+
+      - name: Install Android SDK packages
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+
+      - name: Ensure Gradle wrapper exists
+        run: |
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+          chmod +x gradlew
+
+      - name: Create throwaway CI release keystore
+        # Demo/CI-only key so the release artifact is installable. It is
+        # generated fresh in the runner and never committed. For Play Store
+        # releases, sign locally/with secrets using your own upload key
+        # (see README "Release signing").
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/ci-release.jks" \
+            -alias upload -keyalg RSA -keysize 2048 -validity 10000 \
+            -storetype JKS \
+            -storepass glasscam-ci -keypass glasscam-ci \
+            -dname "CN=Glass Cam CI, O=GlassCam, C=IN"
+
+      - name: Test and assemble APKs
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/ci-release.jks
+          STORE_PASSWORD: glasscam-ci
+          KEY_ALIAS: upload
+          KEY_PASSWORD: glasscam-ci
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
+
+      - name: Lint (non-blocking for now)
+        continue-on-error: true
+        run: ./gradlew lintDebug
+
+      - name: Upload APKs and wrapper
+        uses: actions/upload-artifact@v4
+        with:
+          name: glasscam-apks
+          if-no-files-found: warn
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
+            gradlew
+            gradle/wrapper/gradle-wrapper.jar
+            gradle/wrapper/gradle-wrapper.properties
+            app/schemas/com.example.data.GcamDatabase/1.json

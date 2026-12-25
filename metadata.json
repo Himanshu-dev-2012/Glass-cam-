@@ -1,6 +1,6 @@
 {
   "name": "Glass Camera",
-  "description": "An advanced camera application featuring a stunning Glassmorphism UI, advanced photo adjustments, and custom .gcamx config parser and simulation capabilities.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "description": "Android camera app with a glassmorphism UI, CameraX capture to Pictures/GlassCam, built-in and importable .gcamx profile presets (JSON), and manual tuning overrides.",
+  "requestFramePermissions": ["CAMERA"],
+  "majorCapabilities": []
 }

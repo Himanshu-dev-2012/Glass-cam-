@@ -66,7 +66,17 @@ data class CameraUiState(
     val lastImportSuccessAt: Long = 0L,
 
     val errorMessage: String? = null
-)
+) {
+    /** Active config with the current manual overrides applied. */
+    val effectiveConfig: GcamConfig?
+        get() = activeConfig?.copy(
+            iso = manualIso,
+            exposureTime = manualExposure,
+            focusDistance = manualFocus,
+            sharpness = manualSharpness,
+            saturationMultiplier = manualSaturation
+        )
+}
 
 class CameraViewModel(private val repository: GcamRepository) : ViewModel() {
 

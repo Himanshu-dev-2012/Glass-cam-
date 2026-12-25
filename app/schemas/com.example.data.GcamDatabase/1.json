@@ -1,0 +1,130 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "8e215faec919ef07fb454d77d5d7a133",
+    "entities": [
+      {
+        "tableName": "gcam_configs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `description` TEXT NOT NULL, `isPreset` INTEGER NOT NULL, `model` TEXT NOT NULL, `colorProfile` TEXT NOT NULL, `iso` INTEGER NOT NULL, `exposureTime` TEXT NOT NULL, `focusDistance` REAL NOT NULL, `whiteBalance` TEXT NOT NULL, `sharpness` REAL NOT NULL, `noiseReduction` REAL NOT NULL, `saturationMultiplier` REAL NOT NULL, `contrastMultiplier` REAL NOT NULL, `chromaNoiseReduction` REAL NOT NULL, `hdrFrames` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "description",
+            "columnName": "description",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPreset",
+            "columnName": "isPreset",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "model",
+            "columnName": "model",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "colorProfile",
+            "columnName": "colorProfile",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "iso",
+            "columnName": "iso",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exposureTime",
+            "columnName": "exposureTime",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "focusDistance",
+            "columnName": "focusDistance",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "whiteBalance",
+            "columnName": "whiteBalance",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sharpness",
+            "columnName": "sharpness",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "noiseReduction",
+            "columnName": "noiseReduction",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "saturationMultiplier",
+            "columnName": "saturationMultiplier",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contrastMultiplier",
+            "columnName": "contrastMultiplier",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chromaNoiseReduction",
+            "columnName": "chromaNoiseReduction",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hdrFrames",
+            "columnName": "hdrFrames",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timestamp",
+            "columnName": "timestamp",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8e215faec919ef07fb454d77d5d7a133')"
+    ]
+  }
+}
